@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { daemonLaunchEnvironment } from "./config-environment.js";
+import { configurationEnvironment, daemonLaunchEnvironment } from "./config-environment.js";
+import { readOidcAuthSettingsFromEnv } from "./oidc-auth-settings.js";
 
 describe("daemonLaunchEnvironment AppImage sanitization", () => {
   const appDir = "/tmp/.mount_Paseo-abcdef";
@@ -80,5 +81,51 @@ describe("daemonLaunchEnvironment AppImage sanitization", () => {
     expect(result.APPDIR).toBe(darwinAppDir);
     expect(result.ARGV0).toBe("/Applications/Paseo.AppImage");
     expect(result.PATH).toBe(`${darwinAppDir}:/usr/bin`);
+  });
+});
+
+// FORK(oidc): regression guard for configurationEnvironment() forwarding PASEO_OIDC_*.
+describe("configurationEnvironment OIDC variables", () => {
+  test("preserves PASEO_OIDC_* for resolveAuthConfig and strips them in managed launches", () => {
+    const inputEnv: NodeJS.ProcessEnv = {
+      PASEO_OIDC_ISSUER: "https://auth.example.com",
+      PASEO_OIDC_CLIENT_ID: "paseo-test",
+      PASEO_OIDC_CLIENT_SECRET: "super-secret",
+      PASEO_OIDC_ALLOWED_GROUPS: "admin",
+      PASEO_OIDC_ALLOWED_EMAILS: "alice@example.com",
+      PASEO_OIDC_ALLOWED_SUBJECTS: "sub-1",
+      PASEO_OIDC_AUDIENCES: "api-aud",
+      PASEO_OIDC_SCOPES: "openid profile email groups offline_access",
+      PASEO_OIDC_GROUPS_CLAIM: "groups",
+      PASEO_OIDC_ALLOW_ANY_USER: "false",
+      UNRELATED_SECRET: "should-not-leak",
+    };
+
+    const configEnv = configurationEnvironment(inputEnv);
+    expect(configEnv.UNRELATED_SECRET).toBeUndefined();
+
+    const parsed = readOidcAuthSettingsFromEnv(configEnv);
+    expect(parsed).toEqual({
+      issuer: "https://auth.example.com",
+      clientId: "paseo-test",
+      clientSecret: "super-secret",
+      allowedGroups: ["admin"],
+      allowedEmails: ["alice@example.com"],
+      allowedSubjects: ["sub-1"],
+      audiences: ["api-aud"],
+      scopes: ["openid", "profile", "email", "groups", "offline_access"],
+      groupsClaim: "groups",
+      allowAnyUser: false,
+    });
+
+    const managedEnv = daemonLaunchEnvironment({
+      env: inputEnv,
+      home: "/home/user/.paseo",
+      mode: "managed",
+      desktopManaged: true,
+      platform: "linux",
+    });
+    expect(managedEnv.PASEO_OIDC_ISSUER).toBeUndefined();
+    expect(managedEnv.PASEO_OIDC_CLIENT_SECRET).toBeUndefined();
   });
 });
