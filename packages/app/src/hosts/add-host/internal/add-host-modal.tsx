@@ -1,5 +1,5 @@
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { useCallback, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -17,6 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { PairingTargetTracker } from "@/components/pair-link-credentials";
 import { buildDirectConnectionUri } from "@/components/direct-connection-host";
+import { observeOidcSignIn } from "@/hosts/oidc/oidc-login";
 import { OidcSignInAbortedError, probeWithOidcSignIn } from "@/hosts/oidc/probe-with-oidc";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
@@ -211,6 +212,14 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   const [advancedUri, setAdvancedUri] = useState("");
   const [inputResetKey, bumpInputResetKey] = useReducer((key: number) => key + 1, 0);
   const advancedTarget = useRef(new PairingTargetTracker("", true));
+  const detachCopiedOidcRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      detachCopiedOidcRef.current?.();
+      detachCopiedOidcRef.current = null;
+    };
+  }, []);
 
   const connectIcon = useMemo(() => <ThemedLink2 size={16} />, []);
   const hostFieldStyle = useMemo(() => [styles.field, styles.hostField], []);
@@ -282,6 +291,56 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
     ],
   );
 
+  const showConnectionError = useCallback(
+    (endpointUri: string, error: unknown) => {
+      const {
+        title,
+        detail,
+        raw: rawDetail,
+      } = buildConnectionFailureCopy({
+        endpoint: endpointUri,
+        error,
+        labels: directConnectionLabels,
+      });
+      let combined: string;
+      if (rawDetail && detail && rawDetail !== detail) {
+        combined = `${title}\n${detail}\n${t("pairing.direct.errors.details", {
+          detail: rawDetail,
+        })}`;
+      } else if (detail) {
+        combined = `${title}\n${detail}`;
+      } else {
+        combined = title;
+      }
+      setErrorMessage(combined);
+      if (!isMobile) {
+        Alert.alert(t("pairing.direct.errors.failedTitle"), combined);
+      }
+    },
+    [directConnectionLabels, isMobile, t],
+  );
+
+  const completeCopiedOidcConnection = useCallback(
+    async (connection: PreparedDirectConnection) => {
+      try {
+        setIsSaving(true);
+        setErrorMessage("");
+        const { profile, serverId, hostname } = await probeAndUpsertDirectConnection({
+          endpoint: connection.endpoint,
+          useTls: connection.useTls,
+        });
+        const isNewHost = !daemons.some((daemon) => daemon.serverId === serverId);
+        onSaved?.({ profile, serverId, hostname, isNewHost });
+        onClose();
+      } catch (probeError) {
+        showConnectionError(connection.uri, probeError);
+      } finally {
+        setIsSaving(false);
+      }
+    },
+    [daemons, onClose, onSaved, probeAndUpsertDirectConnection, showConnectionError],
+  );
+
   const handleSave = useCallback(async () => {
     if (isSaving) return;
 
@@ -304,6 +363,9 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       return;
     }
 
+    detachCopiedOidcRef.current?.();
+    detachCopiedOidcRef.current = null;
+
     try {
       setIsSaving(true);
       setErrorMessage("");
@@ -324,48 +386,39 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       onSaved?.({ profile, serverId, hostname, isNewHost });
       handleClose();
     } catch (error) {
-      if (error instanceof OidcSignInAbortedError) return;
-      const {
-        title,
-        detail,
-        raw: rawDetail,
-      } = buildConnectionFailureCopy({
-        endpoint: connection.uri,
-        error,
-        labels: directConnectionLabels,
-      });
-      let combined: string;
-      if (rawDetail && detail && rawDetail !== detail) {
-        combined = `${title}\n${detail}\n${t("pairing.direct.errors.details", {
-          detail: rawDetail,
-        })}`;
-      } else if (detail) {
-        combined = `${title}\n${detail}`;
-      } else {
-        combined = title;
+      if (error instanceof OidcSignInAbortedError) {
+        if (error.outcome === "copied" && error.state) {
+          detachCopiedOidcRef.current = observeOidcSignIn(error.state, (result) => {
+            detachCopiedOidcRef.current = null;
+            if (result.status === "failed") {
+              setErrorMessage(result.message);
+              return;
+            }
+            if (result.status !== "signed_in") return;
+            void completeCopiedOidcConnection(connection);
+          });
+        }
+        return;
       }
-      setErrorMessage(combined);
-      if (!isMobile) {
-        Alert.alert(t("pairing.direct.errors.failedTitle"), combined);
-      }
+      showConnectionError(connection.uri, error);
     } finally {
       setIsSaving(false);
     }
   }, [
     advancedUri,
+    completeCopiedOidcConnection,
     daemons,
     directConnectionLabels,
     handleClose,
     host,
     isAdvancedOpen,
-    isMobile,
     isSaving,
     onSaved,
     password,
     port,
     probeAndUpsertDirectConnection,
-    t,
     handleSaveRelay,
+    showConnectionError,
     useTls,
   ]);
 

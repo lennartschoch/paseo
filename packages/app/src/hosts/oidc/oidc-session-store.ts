@@ -69,11 +69,24 @@ export async function saveOidcSession(
 }
 
 export async function clearOidcSession(target: Pick<OidcDaemonTarget, "endpoint">): Promise<void> {
+  await clearOidcSessions([target.endpoint]);
+}
+
+export async function clearOidcSessions(endpoints: readonly string[]): Promise<void> {
+  if (endpoints.length === 0) return;
   const current = await load();
-  const key = oidcTargetKey(target);
-  if (!(key in current)) return;
-  const { [key]: _removed, ...rest } = current;
-  await write(rest);
+  const keys = new Set(endpoints.map((endpoint) => oidcTargetKey({ endpoint })));
+  let changed = false;
+  const next: Record<string, OidcSession> = {};
+  for (const [key, session] of Object.entries(current)) {
+    if (keys.has(key)) {
+      changed = true;
+      continue;
+    }
+    next[key] = session;
+  }
+  if (!changed) return;
+  await write(next);
 }
 
 function subscribe(listener: () => void): () => void {

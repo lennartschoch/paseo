@@ -46,8 +46,9 @@ async function loadModules() {
   const storage = await import("../../../test-stubs/async-storage");
   storage.clearAsyncStorageStub();
   const store = await import("./oidc-session-store");
+  const pending = await import("./oidc-pending-store");
   const token = await import("./oidc-token");
-  return { store, token };
+  return { store, pending, token };
 }
 
 function session(overrides: { expiresAt: number; refreshToken?: string | null }) {
@@ -237,5 +238,133 @@ describe("oidcEndpointsForConnection", () => {
     const resolve = token.createOidcTokenResolver(host, localRoute);
 
     await expect(resolve?.()).resolves.toBe("id-old");
+  });
+});
+
+describe("clearOidcDataForHost", () => {
+  let daemon: FakeDaemon;
+
+  beforeEach(async () => {
+    daemon = await startFakeDaemon();
+  });
+
+  afterEach(async () => {
+    await daemon.close();
+  });
+
+  test("clears local sessions and pending flows for the removed host without revoking at the provider", async () => {
+    const { store, pending, token } = await loadModules();
+
+    // Save sessions for the removed host (under 127.0.0.1 and a LAN endpoint) and for another host.
+    await store.saveOidcSession(
+      { endpoint: daemon.endpoint },
+      session({ expiresAt: Date.now() + 3_600_000 }),
+    );
+    await store.saveOidcSession(
+      { endpoint: "lan.example:6767" },
+      { ...session({ expiresAt: Date.now() + 3_600_000 }), useTls: true },
+    );
+    await store.saveOidcSession(
+      { endpoint: "other.example:6767" },
+      { ...session({ expiresAt: Date.now() + 3_600_000 }), useTls: true },
+    );
+
+    // Seed pending flows: one by endpoint, one by reauth serverId, and one for the remaining host.
+    const now = Date.now();
+    await pending.writePendingFlows([
+      {
+        state: "state-removed-endpoint",
+        codeVerifier: "v1",
+        nonce: "n1",
+        redirectUri: "paseo://oidc-callback/lan.example:6767",
+        issuer: "https://auth.example.com",
+        clientId: "paseo-test",
+        endpoint: "lan.example:6767",
+        useTls: true,
+        purpose: { kind: "add" },
+        createdAt: now,
+      },
+      {
+        state: "state-removed-reauth",
+        codeVerifier: "v2",
+        nonce: "n2",
+        redirectUri: "paseo://oidc-callback/other-reauth.example:6767",
+        issuer: "https://auth.example.com",
+        clientId: "paseo-test",
+        endpoint: "other-reauth.example:6767",
+        useTls: true,
+        purpose: { kind: "reauth", serverId: "srv-removed" },
+        createdAt: now,
+      },
+      {
+        state: "state-kept",
+        codeVerifier: "v3",
+        nonce: "n3",
+        redirectUri: "paseo://oidc-callback/other.example:6767",
+        issuer: "https://auth.example.com",
+        clientId: "paseo-test",
+        endpoint: "other.example:6767",
+        useTls: true,
+        purpose: { kind: "reauth", serverId: "srv-kept" },
+        createdAt: now,
+      },
+    ]);
+    const cancelledResults: unknown[] = [];
+    pending.observeOidcSignIn("state-removed-reauth", (result) => cancelledResults.push(result));
+
+    const localhostEndpoint = daemon.endpoint.replace("127.0.0.1", "localhost");
+    await token.clearOidcDataForHost(
+      {
+        serverId: "srv-removed",
+        connections: [
+          { id: "c1", type: "directTcp", endpoint: localhostEndpoint },
+          { id: "c2", type: "directTcp", endpoint: "lan.example:6767", useTls: true },
+        ],
+      },
+      [
+        {
+          connections: [
+            { id: "c3", type: "directTcp", endpoint: "other.example:6767", useTls: true },
+          ],
+        },
+      ],
+    );
+
+    // Local sessions for removed host are gone; remaining host is untouched; zero provider requests.
+    expect(await store.getOidcSession({ endpoint: daemon.endpoint })).toBeNull();
+    expect(await store.getOidcSession({ endpoint: "lan.example:6767" })).toBeNull();
+    expect(await store.getOidcSession({ endpoint: "other.example:6767" })).not.toBeNull();
+    expect(daemon.revocations).toEqual([]);
+    expect(daemon.requests).toEqual([]);
+
+    // Removed host's pending flows were cancelled & discarded; remaining host's pending flow remains.
+    expect(cancelledResults).toEqual([{ status: "cancelled" }]);
+    expect((await pending.readPendingFlows()).map((entry) => entry.state)).toEqual(["state-kept"]);
+  });
+
+  test("preserves an OIDC session if another remaining host still uses that endpoint", async () => {
+    const { store, token } = await loadModules();
+    await store.saveOidcSession(
+      { endpoint: "shared.example:6767" },
+      { ...session({ expiresAt: Date.now() + 3_600_000 }), useTls: true },
+    );
+
+    await token.clearOidcDataForHost(
+      {
+        serverId: "srv-removed",
+        connections: [
+          { id: "c1", type: "directTcp", endpoint: "shared.example:6767", useTls: true },
+        ],
+      },
+      [
+        {
+          connections: [
+            { id: "c2", type: "directTcp", endpoint: "shared.example:6767", useTls: true },
+          ],
+        },
+      ],
+    );
+
+    expect(await store.getOidcSession({ endpoint: "shared.example:6767" })).not.toBeNull();
   });
 });

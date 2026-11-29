@@ -101,7 +101,7 @@ import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
 import { createAppWebSocketFactory } from "./websocket-factory";
-import { createOidcTokenResolver } from "@/hosts/oidc/oidc-token";
+import { clearOidcDataForHost, createOidcTokenResolver } from "@/hosts/oidc/oidc-token";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
@@ -2563,11 +2563,16 @@ export class HostRuntimeStore {
   }
 
   async removeHost(serverId: string): Promise<void> {
+    const removed = this.hosts.find((daemon) => daemon.serverId === serverId);
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
+    // FORK(oidc): clear local OIDC sessions and pending flows for the removed host without revoking at the provider.
+    if (removed) {
+      await clearOidcDataForHost(removed, remaining);
+    }
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {

@@ -6049,6 +6049,52 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(useSessionStore.getState().sessions["srv_removed"]).toBeUndefined();
   });
 
+  it("clears local OIDC sessions for a removed host without affecting other hosts", async () => {
+    const { getOidcSession, saveOidcSession } = await import("@/hosts/oidc/oidc-session-store");
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label ?? null,
+        }),
+        getClientId: async () => "cid_test_removed_oidc_host",
+      },
+    });
+    await store.upsertDirectConnection({
+      serverId: "srv_oidc_removed",
+      endpoint: "removed-oidc.example:6767",
+      useTls: true,
+    });
+    await store.upsertDirectConnection({
+      serverId: "srv_oidc_kept",
+      endpoint: "kept-oidc.example:6767",
+      useTls: true,
+    });
+    const baseSession = {
+      idToken: "id-token",
+      refreshToken: "refresh-token",
+      expiresAt: Date.now() + 3_600_000,
+      subject: "user-1",
+      email: "user@example.com",
+      name: "Test User",
+      useTls: true,
+      issuer: "https://auth.example.com",
+      clientId: "paseo-test",
+    };
+    await saveOidcSession({ endpoint: "removed-oidc.example:6767" }, baseSession);
+    await saveOidcSession({ endpoint: "kept-oidc.example:6767" }, baseSession);
+
+    await store.removeHost("srv_oidc_removed");
+
+    expect(await getOidcSession({ endpoint: "removed-oidc.example:6767" })).toBeNull();
+    expect(await getOidcSession({ endpoint: "kept-oidc.example:6767" })).toMatchObject({
+      idToken: "id-token",
+    });
+  });
+
   it("saves and reconnects a rejected saved host after changing its password", async () => {
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),

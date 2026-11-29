@@ -1984,11 +1984,14 @@ export const en = {
       message:
         "{{host}} asks you to sign in with {{provider}}. Continue only if you expect this host to use that provider.",
       continue: "Continue",
+      copyUrl: "Copy sign-in URL",
+      urlLabel: "sign-in URL",
       cancel: "Cancel",
     },
     errors: {
       generic: "Sign-in failed.",
       unavailable: "This host does not offer single sign-on.",
+      copyFailed: "Unable to copy the sign-in URL.",
       tlsRequired:
         "Single sign-on needs a TLS connection to this host. Turn on TLS for the connection, or use the daemon password.",
       providerChanged:

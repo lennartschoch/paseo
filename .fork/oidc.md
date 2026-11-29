@@ -115,22 +115,24 @@ password. A password can stay configured alongside OIDC; both work.
 ### 3. Sign in from the app
 
 Add a direct connection with TLS on and the password left empty. When the daemon answers
-"password required" and offers OIDC, the app names the provider and asks you to confirm, then opens
-its login and saves the host once you return. Settings → the host's detail page has a
+"password required" and offers OIDC, the app names the provider and asks you to confirm before
+opening its login (or lets you copy the sign-in URL to open in a browser of your choice), then
+saves the host once you return. Settings → the host's detail page has a
 **Single sign-on** section to sign in again or sign out. Signing out revokes the refresh token at
 the provider.
 
 - The app refuses OIDC over a connection without TLS unless the daemon is on loopback; an ID or
   refresh token sent in plain text is a standing owner credential for whoever reads it.
 - The first sign-in pins the host's issuer and client ID. If the host later names a different one,
-  the app refuses to sign in until you remove and re-add the host.
+  the app refuses to sign in until you remove and re-add the host. Removing a host clears its
+  local OIDC sessions and pending sign-in flows without revoking tokens at the provider.
 - The app only opens `https` authorization URLs, plus `http` to a provider on loopback.
 
-| Platform      | Login opens in                                           | Comes back through                                     |
-| ------------- | -------------------------------------------------------- | ------------------------------------------------------ |
-| iOS, Android  | System browser                                           | `paseo://oidc-callback/<host:port>` deep link          |
-| Desktop       | A separate Electron window with its own cookie partition | Redirect caught before it loads                        |
-| Web (browser) | The same tab                                             | `/oidc-callback/<host:port>` route after a page reload |
+| Platform      | Login opens in                        | Comes back through                                     |
+| ------------- | ------------------------------------- | ------------------------------------------------------ |
+| iOS, Android  | System browser                        | `paseo://oidc-callback/<host:port>` deep link          |
+| Desktop       | System browser (`shell.openExternal`) | `paseo://oidc-callback/<host:port>` deep link          |
+| Web (browser) | The same tab                          | `/oidc-callback/<host:port>` route after a page reload |
 
 The CLI has no login flow. Set `PASEO_OIDC_TOKEN` to an ID token, or keep using `PASEO_PASSWORD`.
 
@@ -195,13 +197,21 @@ app ── POST /api/auth/oidc/revoke ──────▶ daemon ──▶ pro
 - **Principals**: OIDC users are `owner`. If upstream starts minting per-device principals or
   pairing credentials, decide whether OIDC subjects map to principals instead.
 - **App**: everything app-side lives in `packages/app/src/hosts/oidc/`. The hooks into upstream
-  files are small: `host-runtime.ts` (`withOidcToken`, `reauthenticateHost`, and the
-  `credentialsChanged` option on `updateHost`), `test-daemon-connection.ts` (`oidcToken`
-  passthrough), `add-host-modal.tsx` (`probeWithOidcSignIn`), `client-hosts-page.tsx`
-  (`HostOidcSection`), `_layout.tsx` (`oidc-callback/[endpoint]` screen).
+  files are small: `host-runtime.ts` (`withOidcToken`, `reauthenticateHost`, `clearOidcDataForHost`
+  in `removeHost`, and the `credentialsChanged` option on `updateHost`),
+  `test-daemon-connection.ts` (`oidcToken` passthrough), `add-host-modal.tsx` (`probeWithOidcSignIn`,
+  `observeOidcSignIn`), `client-hosts-page.tsx` (`HostOidcSection`), `_layout.tsx`
+  (`oidc-callback/[endpoint]` screen, `OidcConfirmSheet`, `OidcCallbackListener`), and
+  `desktop/host.ts` (`oidcCallback` bridge).
+- **Desktop**: `packages/desktop/src/features/oidc-callback.ts` parses and queues
+  `paseo://oidc-callback/...` deep links delivered to `main.ts` (`open-url`, `second-instance`,
+  `process.argv`) and forwards them to the renderer via `paseo:event:oidc-callback`.
 - **Locales**: only `en.ts` has strings; the other locales point at `en.oidc`.
 - If upstream ships its own SSO, compare and prefer theirs; drop this patch rather than run both.
 
 Tests: `packages/server/src/server/oidc-auth.test.ts`,
 `packages/server/src/server/bootstrap-oidc-auth.test.ts` (a real in-process provider in
-`test-utils/oidc-provider.ts`), and `packages/app/src/hosts/oidc/oidc-token.test.ts`.
+`test-utils/oidc-provider.ts`), `packages/desktop/src/features/oidc-callback.test.ts`,
+`packages/app/src/hosts/oidc/oidc-authorize.electron.test.ts`,
+`packages/app/src/hosts/oidc/probe-with-oidc.test.ts`, and
+`packages/app/src/hosts/oidc/oidc-token.test.ts`.

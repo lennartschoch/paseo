@@ -1,9 +1,6 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync } from "expo-crypto";
-import { z } from "zod";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
 import { i18n } from "@/i18n/i18next";
-import { readValidatedJson } from "@/storage/validated-storage";
 import { openOidcAuthorization, resolveOidcRedirectUri } from "./oidc-authorize";
 import {
   fetchOidcDescriptor,
@@ -13,6 +10,20 @@ import {
   oidcTargetKey,
   requestOidcTokens,
 } from "./oidc-http";
+import {
+  cancelOidcSignIn,
+  deleteOidcWaiter,
+  discardPreparedOidcSignIn,
+  hasPendingOidcWaiter,
+  type OidcSignInPurpose,
+  type OidcSignInResult,
+  observeOidcSignIn,
+  readPendingFlows,
+  setOidcWaiter,
+  takeOidcWaiter,
+  takePendingFlow,
+  writePendingFlows,
+} from "./oidc-pending-store";
 import { getOidcSession, saveOidcSession } from "./oidc-session-store";
 
 // FORK(oidc): first-class OIDC sign-in for direct connections. See .fork/README.md.
@@ -21,39 +32,27 @@ import { getOidcSession, saveOidcSession } from "./oidc-session-store";
 // build leaves the page for the provider and comes back to /oidc-callback with
 // a fresh JavaScript context; native and Electron finish in the same context.
 
-const PENDING_KEY = "@paseo:oidc-pending";
-const PENDING_TTL_MS = 15 * 60 * 1000;
+export {
+  cancelOidcSignIn,
+  discardPreparedOidcSignIn,
+  hasPendingOidcWaiter,
+  type OidcSignInPurpose,
+  type OidcSignInResult,
+  observeOidcSignIn,
+};
 
-const PurposeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("add") }),
-  z.object({ kind: z.literal("reauth"), serverId: z.string() }),
-]);
+export interface PreparedOidcSignInFlow {
+  status: "ready";
+  state: string;
+  authorizationUrl: string;
+  redirectUri: string;
+  descriptor: OidcDescriptor;
+}
 
-export type OidcSignInPurpose = z.infer<typeof PurposeSchema>;
-
-const PendingFlowSchema = z.object({
-  state: z.string(),
-  codeVerifier: z.string(),
-  nonce: z.string(),
-  redirectUri: z.string(),
-  issuer: z.string(),
-  clientId: z.string(),
-  endpoint: z.string(),
-  useTls: z.boolean(),
-  purpose: PurposeSchema,
-  createdAt: z.number(),
-});
-
-type PendingFlow = z.infer<typeof PendingFlowSchema>;
-
-const PendingFlowsSchema = z.array(PendingFlowSchema);
-
-export type OidcSignInResult =
-  | { status: "signed_in"; target: OidcDaemonTarget; purpose: OidcSignInPurpose }
-  | { status: "cancelled" }
-  | { status: "failed"; message: string }
-  /** The page is navigating to the provider; /oidc-callback finishes the flow. */
-  | { status: "redirected" };
+export type PrepareOidcSignInResult =
+  | PreparedOidcSignInFlow
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
 
 export class OidcCallbackError extends Error {
   constructor(message: string) {
@@ -72,23 +71,6 @@ function randomUrlSafe(byteLength: number): string {
 
 function base64ToUrlSafe(value: string): string {
   return value.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function readPendingFlows(): Promise<PendingFlow[]> {
-  const flows = (await readValidatedJson(AsyncStorage, PENDING_KEY, PendingFlowsSchema)) ?? [];
-  const cutoff = Date.now() - PENDING_TTL_MS;
-  return flows.filter((flow) => flow.createdAt > cutoff);
-}
-
-async function writePendingFlows(flows: PendingFlow[]): Promise<void> {
-  await AsyncStorage.setItem(PENDING_KEY, JSON.stringify(flows));
-}
-
-async function takePendingFlow(state: string): Promise<PendingFlow | null> {
-  const flows = await readPendingFlows();
-  const flow = flows.find((candidate) => candidate.state === state) ?? null;
-  await writePendingFlows(flows.filter((candidate) => candidate.state !== state));
-  return flow;
 }
 
 /**
@@ -126,30 +108,20 @@ function buildAuthorizationUrl(input: {
   return url.toString();
 }
 
-// Native and Electron finish in this JavaScript context; the waiter hands the
-// result back to the screen that started the sign-in.
-const waiters = new Map<string, (result: OidcSignInResult) => void>();
-
-/** Resolves the sign-in started for `state` as cancelled (the user came back without finishing). */
-export function cancelOidcSignIn(state: string): void {
-  waiters.get(state)?.({ status: "cancelled" });
-  waiters.delete(state);
-}
-
 /**
- * Starts a sign-in against the daemon's OIDC provider. Resolves null when the
- * daemon does not offer OIDC.
+ * Validates the host's OIDC setup, persists the pending PKCE flow, and builds
+ * the authorization URL without opening the browser yet.
  */
-export async function beginOidcSignIn(input: {
+export async function prepareOidcSignIn(input: {
   target: OidcDaemonTarget;
   purpose: OidcSignInPurpose;
   descriptor?: OidcDescriptor;
-}): Promise<OidcSignInResult | null> {
+}): Promise<PrepareOidcSignInResult> {
   if (!isOidcTransportSecure(input.target)) {
     return { status: "failed", message: i18n.t("oidc.errors.tlsRequired") };
   }
   const descriptor = input.descriptor ?? (await fetchOidcDescriptor(input.target));
-  if (!descriptor) return null;
+  if (!descriptor) return { status: "unavailable" };
   if (!isSafeAuthorizationEndpoint(descriptor.authorizationEndpoint)) {
     return { status: "failed", message: i18n.t("oidc.errors.unsafeAuthorizationEndpoint") };
   }
@@ -202,14 +174,36 @@ export async function beginOidcSignIn(input: {
     nonce,
     codeChallenge,
   });
-  const waiter = new Promise<OidcSignInResult>((resolve) => waiters.set(state, resolve));
-  const opened = await openOidcAuthorization({
-    url: authorizationUrl,
+
+  return {
+    status: "ready",
+    state,
+    authorizationUrl,
     redirectUri,
-    onReturnWithoutCallback: () => cancelOidcSignIn(state),
-  });
+    descriptor,
+  };
+}
+
+/** Opens the browser for an already-prepared sign-in flow and waits for completion. */
+export async function launchPreparedOidcSignIn(
+  prepared: PreparedOidcSignInFlow,
+): Promise<OidcSignInResult> {
+  const { state, authorizationUrl, redirectUri } = prepared;
+  const waiter = new Promise<OidcSignInResult>((resolve) => setOidcWaiter(state, resolve));
+  let opened: Awaited<ReturnType<typeof openOidcAuthorization>>;
+  try {
+    opened = await openOidcAuthorization({
+      url: authorizationUrl,
+      redirectUri,
+      onReturnWithoutCallback: () => cancelOidcSignIn(state),
+    });
+  } catch (error) {
+    deleteOidcWaiter(state);
+    await takePendingFlow(state);
+    throw error;
+  }
   if (opened.status === "redirected") {
-    waiters.delete(state);
+    deleteOidcWaiter(state);
     return { status: "redirected" };
   }
   if (opened.status === "cancelled") {
@@ -217,12 +211,23 @@ export async function beginOidcSignIn(input: {
     await takePendingFlow(state);
     return { status: "cancelled" };
   }
-  // The waiter receives the outcome, including a failure.
-  if (opened.status === "callback") {
-    void completeOidcSignIn(opened.callbackUrl).catch(() => undefined);
-  }
   // "waiting": the system browser returns through the /oidc-callback deep link.
   return waiter;
+}
+
+/**
+ * Starts a sign-in against the daemon's OIDC provider. Resolves null when the
+ * daemon does not offer OIDC.
+ */
+export async function beginOidcSignIn(input: {
+  target: OidcDaemonTarget;
+  purpose: OidcSignInPurpose;
+  descriptor?: OidcDescriptor;
+}): Promise<OidcSignInResult | null> {
+  const prepared = await prepareOidcSignIn(input);
+  if (prepared.status === "unavailable") return null;
+  if (prepared.status === "failed") return prepared;
+  return launchPreparedOidcSignIn(prepared);
 }
 
 /**
@@ -239,8 +244,7 @@ export async function completeOidcSignIn(
   const state = params.get("state");
   if (!state) throw new OidcCallbackError("The sign-in response has no state.");
   const flow = await takePendingFlow(state);
-  const waiter = waiters.get(state);
-  waiters.delete(state);
+  const waiter = takeOidcWaiter(state);
   try {
     if (!flow) throw new OidcCallbackError("This sign-in expired. Start it again.");
     // The redirect names the daemon the sign-in was started for.

@@ -53,6 +53,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
         agentId: string;
       } | null>,
   },
+  // FORK(oidc): see .fork/README.md.
+  oidcCallback: {
+    ready: () => ipcRenderer.invoke("paseo:oidc-callback:ready") as Promise<{ url: string } | null>,
+  },
   events: {
     on: (event: string, handler: EventHandler): Promise<() => void> => {
       const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {

@@ -119,6 +119,12 @@ import {
   type AgentDeepLinkTarget,
 } from "@getpaseo/protocol/agent-deep-link";
 import { AgentNavigationInbox, parseAgentDeepLinkFromArgv } from "./agent-navigation.js";
+// FORK(oidc): route paseo://oidc-callback/... redirects back to the renderer. See .fork/README.md.
+import {
+  OidcCallbackInbox,
+  parseOidcCallbackDeepLink,
+  parseOidcCallbackDeepLinkFromArgv,
+} from "./features/oidc-callback.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "paseo";
@@ -133,6 +139,7 @@ const DESKTOP_WINDOW_CHROME_MODE = resolveDesktopWindowChromeMode({
 const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const agentNavigationInbox = new AgentNavigationInbox();
+const oidcCallbackInbox = new OidcCallbackInbox();
 
 // A second-instance launch can arrive before the packaged protocol handler,
 // IPC handlers, and first window exist. Wait for full bootstrap, not just
@@ -363,6 +370,7 @@ let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   isDefaultApp: process.defaultApp,
 });
 let pendingAgentNavigation = parseAgentDeepLinkFromArgv(process.argv);
+let pendingOidcCallbackUrl = parseOidcCallbackDeepLinkFromArgv(process.argv);
 
 // Each window pulls its own pending open-project path on mount, keyed by
 // webContents id, so deep-linked windows (second-instance launches, the
@@ -390,6 +398,10 @@ ipcMain.handle("paseo:get-pending-open-project", (event) => {
 
 ipcMain.handle("paseo:agent-navigation:ready", (event) => {
   return agentNavigationInbox.windowReady(event.sender.id);
+});
+
+ipcMain.handle("paseo:oidc-callback:ready", (event) => {
+  return oidcCallbackInbox.windowReady(event.sender.id);
 });
 
 ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => {
@@ -740,11 +752,13 @@ async function createWindow(
   mainWindow.webContents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
     if (isMainFrame && !isSameDocument) {
       agentNavigationInbox.windowLoading(webContentsId);
+      oidcCallbackInbox.windowLoading(webContentsId);
     }
   });
   mainWindow.on("closed", () => {
     options.onClosed?.(webContentsId);
     agentNavigationInbox.removeWindow(webContentsId);
+    oidcCallbackInbox.removeWindow(webContentsId);
     unregisterPaseoBrowserHost(webContentsId);
     browserKeyboard.detachHost(webContentsId);
   });
@@ -892,8 +906,64 @@ function receiveAgentDeepLink(input: string): void {
   });
 }
 
+// FORK(oidc): focus a window and forward paseo://oidc-callback/... to the renderer.
+async function deliverOidcCallback(callbackUrl: string): Promise<void> {
+  const selectWindow = (): BrowserWindow | null => {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (focused && !focused.isDestroyed()) return focused;
+    const alive = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+    return alive.find((candidate) => candidate.isVisible()) ?? alive[0] ?? null;
+  };
+
+  let win = selectWindow();
+  if (!win) {
+    await desktopWindowOwner.openPrimary();
+    win = selectWindow();
+  }
+  if (!win) return;
+
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+
+  const deliverable = oidcCallbackInbox.deliverOrQueue(win.webContents.id, { url: callbackUrl });
+  if (deliverable) {
+    win.webContents.send("paseo:event:oidc-callback", deliverable);
+  }
+}
+
+function receiveOidcCallbackDeepLink(input: string): boolean {
+  const callbackUrl = parseOidcCallbackDeepLink(input);
+  if (!callbackUrl) {
+    return false;
+  }
+
+  if (bootstrapIsComplete) {
+    void deliverOidcCallback(callbackUrl).catch((error) =>
+      log.error("[window] failed to route OIDC callback link", error),
+    );
+    return true;
+  }
+
+  pendingOidcCallbackUrl = callbackUrl;
+  void bootstrapComplete.then(() => {
+    if (pendingOidcCallbackUrl !== callbackUrl) {
+      return undefined;
+    }
+    pendingOidcCallbackUrl = null;
+    void deliverOidcCallback(callbackUrl).catch((error) =>
+      log.error("[window] failed to route queued OIDC callback link", error),
+    );
+    return undefined;
+  });
+  return true;
+}
+
 app.on("open-url", (event, url) => {
   event.preventDefault();
+  if (receiveOidcCallbackDeepLink(url)) {
+    return;
+  }
   receiveAgentDeepLink(url);
 });
 
@@ -910,6 +980,16 @@ function setupSingleInstanceLock(): boolean {
   }
 
   app.on("second-instance", (_event, commandLine) => {
+    const oidcCallbackUrl = parseOidcCallbackDeepLinkFromArgv(commandLine);
+    if (oidcCallbackUrl) {
+      void bootstrapComplete
+        .then(() => deliverOidcCallback(oidcCallbackUrl))
+        .catch((error) =>
+          log.error("[window] failed to route second-instance OIDC callback link", error),
+        );
+      return;
+    }
+
     const agentTarget = parseAgentDeepLinkFromArgv(commandLine);
     if (agentTarget) {
       void bootstrapComplete
@@ -1041,6 +1121,12 @@ async function bootstrap(): Promise<void> {
     await desktopWindowOwner.openOrFocusAgent(target);
   }
 
+  if (pendingOidcCallbackUrl) {
+    const callbackUrl = pendingOidcCallbackUrl;
+    pendingOidcCallbackUrl = null;
+    await deliverOidcCallback(callbackUrl);
+  }
+
   app.on("activate", () => {
     void desktopWindowOwner.restoreWhenActivated().catch((error) => {
       console.error("Failed to restore a desktop window after activation", error);
@@ -1049,7 +1135,9 @@ async function bootstrap(): Promise<void> {
 }
 
 void runDesktopStartup({
-  hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingAgentNavigation),
+  hasPendingGuiLaunchRequest: Boolean(
+    pendingOpenProjectPath || pendingAgentNavigation || pendingOidcCallbackUrl,
+  ),
   runCliPassthroughIfRequested,
   inheritLoginShellEnv,
   bootstrapGui: bootstrap,

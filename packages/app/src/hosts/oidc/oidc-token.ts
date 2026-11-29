@@ -7,7 +7,13 @@ import {
   requestOidcTokens,
   revokeOidcRefreshToken,
 } from "./oidc-http";
-import { clearOidcSession, getOidcSession, saveOidcSession } from "./oidc-session-store";
+import { clearPendingOidcFlows } from "./oidc-pending-store";
+import {
+  clearOidcSession,
+  clearOidcSessions,
+  getOidcSession,
+  saveOidcSession,
+} from "./oidc-session-store";
 
 // FORK(oidc): first-class OIDC sign-in for direct connections. See .fork/README.md.
 
@@ -126,4 +132,33 @@ export async function signOutOidc(target: OidcDaemonTarget): Promise<void> {
   }
   await clearOidcSession(target);
   if (revocationError) throw revocationError;
+}
+
+/**
+ * Drops all local Paseo OIDC data (saved sessions and pending sign-in flows) for a
+ * removed host without contacting the daemon or revoking anything at the provider.
+ */
+export async function clearOidcDataForHost(
+  removedHost: Pick<HostProfile, "serverId" | "connections">,
+  remainingHosts: readonly Pick<HostProfile, "connections">[] = [],
+): Promise<void> {
+  const retainedKeys = new Set(
+    remainingHosts.flatMap((host) =>
+      host.connections.flatMap((connection) =>
+        connection.type === "directTcp" ? [oidcTargetKey({ endpoint: connection.endpoint })] : [],
+      ),
+    ),
+  );
+  const removedEndpoints = removedHost.connections.flatMap((connection) =>
+    connection.type === "directTcp" &&
+    !retainedKeys.has(oidcTargetKey({ endpoint: connection.endpoint }))
+      ? [connection.endpoint]
+      : [],
+  );
+  const removedEndpointKeys = new Set(
+    removedEndpoints.map((endpoint) => oidcTargetKey({ endpoint })),
+  );
+
+  await clearOidcSessions(removedEndpoints);
+  await clearPendingOidcFlows({ serverId: removedHost.serverId, removedEndpointKeys });
 }
