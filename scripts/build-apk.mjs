@@ -31,6 +31,8 @@ function run(command, args, cwd) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 run("npm", ["run", "build:app-deps"], root);
+// FORK(unified-push): strip Firebase and ML Kit AARs before prebuild so Android builds Google-free.
+run("npm", ["run", "fork:strip-google"], root);
 run("npx", ["expo", "prebuild", "--platform", "android", "--no-install"], app);
 // Gradle does not track Metro's environment flags. Always regenerate the JS artifact
 // so a previous ordinary release cannot silently bypass the profiling renderer.
@@ -42,6 +44,8 @@ run(
     "--no-daemon",
     "--max-workers=2",
     "-Dorg.gradle.parallel=false",
+    "-Pexpo.camera.barcode-scanner-enabled=false",
+    "-Pexpo.camera.document-scanner-enabled=false",
     `-PreactNativeArchitectures=${architectures}`,
   ],
   path.join(app, "android"),

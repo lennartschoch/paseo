@@ -1955,6 +1955,8 @@ export const ja: TranslationResources = {
   },
   // FORK(oidc): English until translated. See .fork/README.md.
   oidc: en.oidc,
+  // FORK(unified-push): English until translated. See .fork/README.md.
+  unifiedPush: en.unifiedPush,
   pairing: {
     hostPassword: {
       title: "{{host}} のパスワード",

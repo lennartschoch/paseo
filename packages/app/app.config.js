@@ -1,10 +1,10 @@
-const fs = require("node:fs");
-const path = require("node:path");
 const pkg = require("./package.json");
 const withAndroidAsyncStorageSize = require("./plugins/with-android-async-storage-size");
 const withAndroidOptionalCamera = require("./plugins/with-android-optional-camera");
 const withAndroidProfileable = require("./plugins/with-android-profileable");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
+// FORK(unified-push): strip Google ML Kit and Firebase manifest entries from Android builds.
+const withNoGoogle = require("./plugins/with-no-google");
 const withPasteInput = require("./plugins/with-paste-input");
 const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
 const withAndroidDisplayMetrics = require("./modules/paseo-display-metrics/app.plugin");
@@ -39,6 +39,8 @@ const buildProfile = isFdroidBuild
           {
             cameraPermission:
               "Allow $(PRODUCT_NAME) to access your camera to scan pairing QR codes.",
+            // FORK(unified-push): QR codes are decoded in JS with jsqr, keeping Google ML Kit out.
+            barcodeScannerEnabled: false,
           },
         ],
       ],
@@ -54,44 +56,15 @@ const buildProfile = isFdroidBuild
       ],
     };
 
-function resolveSecretFile(params) {
-  const fromEnv = process.env[params.envKey];
-  if (typeof fromEnv === "string" && fromEnv.trim().length > 0) {
-    return fromEnv.trim();
-  }
-
-  const fallbackAbsolutePath = path.resolve(__dirname, params.fallbackRelativePath);
-  if (fs.existsSync(fallbackAbsolutePath)) {
-    return params.fallbackRelativePath;
-  }
-
-  return undefined;
-}
-
+// FORK(unified-push): no Google Services files (FCM is replaced by UnifiedPush).
 const variants = {
   production: {
     name: "Paseo",
     packageId: "sh.paseo",
-    googleServicesFile: resolveSecretFile({
-      envKey: "GOOGLE_SERVICES_FILE_PROD",
-      fallbackRelativePath: "./.secrets/google-services.prod.json",
-    }),
-    googleServiceInfoPlist: resolveSecretFile({
-      envKey: "GOOGLE_SERVICE_INFO_PLIST_PROD",
-      fallbackRelativePath: "./.secrets/GoogleService-Info.prod.plist",
-    }),
   },
   development: {
     name: "Paseo Debug",
     packageId: "sh.paseo.debug",
-    googleServicesFile: resolveSecretFile({
-      envKey: "GOOGLE_SERVICES_FILE_DEBUG",
-      fallbackRelativePath: "./.secrets/google-services.debug.json",
-    }),
-    googleServiceInfoPlist: resolveSecretFile({
-      envKey: "GOOGLE_SERVICE_INFO_PLIST_DEBUG",
-      fallbackRelativePath: "./.secrets/GoogleService-Info.debug.plist",
-    }),
   },
 };
 
@@ -115,9 +88,6 @@ export default {
         ITSAppUsesNonExemptEncryption: false,
       },
       bundleIdentifier: variant.packageId,
-      ...(variant.googleServiceInfoPlist
-        ? { googleServicesFile: variant.googleServiceInfoPlist }
-        : {}),
       buildNumber: nativeReleaseVersion.iosBuildNumber,
     },
     android: {
@@ -133,7 +103,6 @@ export default {
       permissions: buildProfile.androidPermissions,
       package: variant.packageId,
       versionCode: nativeReleaseVersion.androidVersionCode,
-      ...(variant.googleServicesFile ? { googleServicesFile: variant.googleServicesFile } : {}),
     },
     web: {
       output: "single",
@@ -143,6 +112,7 @@ export default {
       searchPaths: ["../../node_modules", "./node_modules"],
     },
     plugins: [
+      withNoGoogle,
       "./modules/paseo-hardware-keyboard/app.plugin",
       "expo-router",
       withPasteInput,
@@ -199,10 +169,6 @@ export default {
       diagnosticRevision: process.env.PASEO_DIAGNOSTIC_REVISION,
       diagnosticBuildTime: process.env.PASEO_DIAGNOSTIC_BUILD_TIME,
       router: {},
-      eas: {
-        projectId: "0e7f65ce-0367-46c8-a238-2b65963d235a",
-      },
     },
-    owner: "getpaseo",
   },
 };

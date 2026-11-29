@@ -1,41 +1,132 @@
 import pino from "pino";
 import { describe, expect, test } from "vitest";
 
-import { PushService } from "./push-service.js";
+import { isUnifiedPushEndpoint, PushService } from "./push-service.js";
 
-describe("PushService", () => {
-  test("requests high priority for every notification across batches", async () => {
-    const requests: Record<string, unknown>[][] = [];
-    const sendRequest: typeof fetch = async (_url, init) => {
-      const messages = JSON.parse(String(init?.body)) as Record<string, unknown>[];
-      requests.push(messages);
-      return new Response(
-        JSON.stringify({ data: messages.map(() => ({ status: "ok", id: "ticket" })) }),
-      );
+describe("PushService (UnifiedPush)", () => {
+  test("validates HTTP(S) UnifiedPush endpoints and rejects legacy Expo tokens", () => {
+    expect(isUnifiedPushEndpoint("https://ntfy.sh/up-topic-1?up=1")).toBe(true);
+    expect(isUnifiedPushEndpoint("https://ntfy.example.com/paseo-topic?up=1")).toBe(true);
+    expect(isUnifiedPushEndpoint("http://192.168.1.20:8080/up-local")).toBe(true);
+    expect(isUnifiedPushEndpoint("ExponentPushToken[device-1]")).toBe(false);
+    expect(isUnifiedPushEndpoint("")).toBe(false);
+    expect(isUnifiedPushEndpoint("javascript:alert(1)")).toBe(false);
+  });
+
+  test("posts JSON payload directly to each UnifiedPush endpoint with ntfy-compatible headers", async () => {
+    const requests: Array<{
+      url: string;
+      method: string | undefined;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [];
+    const sendRequest: typeof fetch = async (url, init) => {
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url: String(url),
+        method: init?.method,
+        headers: {
+          contentType: headers.get("content-type") ?? "",
+          ttl: headers.get("ttl") ?? "",
+          urgency: headers.get("urgency") ?? "",
+        },
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return new Response("", { status: 200 });
     };
     const service = new PushService({
       logger: pino({ level: "silent" }),
       revokeToken: () => undefined,
       sendRequest,
     });
-    const tokens = Array.from({ length: 101 }, (_, index) => `ExponentPushToken[device-${index}]`);
 
-    await service.sendPush(tokens, {
+    const endpoints = ["https://ntfy.example.com/up-device-1?up=1", "https://ntfy.sh/up-device-2"];
+
+    await service.sendPush(endpoints, {
       title: "Agent finished",
       body: "Done",
-      data: { agentId: "agent" },
+      data: { serverId: "srv-1", agentId: "agent-1" },
     });
 
-    expect(requests.map((batch) => batch.length)).toEqual([100, 1]);
-    expect(requests.flat()).toEqual(
-      tokens.map((token) => ({
-        to: token,
-        priority: "high",
-        title: "Agent finished",
-        body: "Done",
-        data: { agentId: "agent" },
-        sound: "default",
-      })),
+    expect(requests).toEqual([
+      {
+        url: "https://ntfy.example.com/up-device-1?up=1",
+        method: "POST",
+        headers: {
+          contentType: "text/plain;charset=utf-8",
+          ttl: "86400",
+          urgency: "high",
+        },
+        body: {
+          title: "Agent finished",
+          body: "Done",
+          data: { serverId: "srv-1", agentId: "agent-1" },
+        },
+      },
+      {
+        url: "https://ntfy.sh/up-device-2",
+        method: "POST",
+        headers: {
+          contentType: "text/plain;charset=utf-8",
+          ttl: "86400",
+          urgency: "high",
+        },
+        body: {
+          title: "Agent finished",
+          body: "Done",
+          data: { serverId: "srv-1", agentId: "agent-1" },
+        },
+      },
+    ]);
+  });
+
+  test("revokes endpoints that return 404 or 410 and keeps endpoints on transient errors", async () => {
+    const revoked: string[] = [];
+    const sendRequest: typeof fetch = async (url) => {
+      const endpoint = String(url);
+      if (endpoint.includes("gone-410")) return new Response("", { status: 410 });
+      if (endpoint.includes("missing-404")) return new Response("", { status: 404 });
+      if (endpoint.includes("server-500")) return new Response("", { status: 500 });
+      throw new Error("network down");
+    };
+    const service = new PushService({
+      logger: pino({ level: "silent" }),
+      revokeToken: (token) => revoked.push(token),
+      sendRequest,
+    });
+
+    await service.sendPush(
+      [
+        "https://ntfy.example.com/gone-410?up=1",
+        "https://ntfy.example.com/missing-404?up=1",
+        "https://ntfy.example.com/server-500?up=1",
+        "https://ntfy.example.com/offline?up=1",
+      ],
+      { title: "Agent needs input", body: "Approve plan" },
     );
+
+    expect(revoked).toEqual([
+      "https://ntfy.example.com/gone-410?up=1",
+      "https://ntfy.example.com/missing-404?up=1",
+    ]);
+  });
+
+  test("skips legacy ExponentPushToken entries without making any network request", async () => {
+    let fetchCalls = 0;
+    const service = new PushService({
+      logger: pino({ level: "silent" }),
+      revokeToken: () => undefined,
+      sendRequest: async () => {
+        fetchCalls += 1;
+        return new Response("", { status: 200 });
+      },
+    });
+
+    await service.sendPush(["ExponentPushToken[legacy-device]"], {
+      title: "Agent finished",
+      body: "Done",
+    });
+
+    expect(fetchCalls).toBe(0);
   });
 });

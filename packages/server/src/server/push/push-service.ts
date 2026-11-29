@@ -6,28 +6,35 @@ export interface PushPayload {
   data?: Record<string, unknown>;
 }
 
-interface ExpoPushMessage {
-  to: string;
-  title: string;
-  body: string;
-  data?: Record<string, unknown>;
-  sound?: "default";
-  priority?: "default" | "normal" | "high";
+// FORK(unified-push): deliver notifications directly to UnifiedPush endpoints (such as ntfy)
+// instead of Expo's cloud push service (exp.host / Firebase Cloud Messaging).
+const UNIFIED_PUSH_TIMEOUT_MS = 15_000;
+const UNIFIED_PUSH_TTL_SECONDS = "86400";
+
+export function isUnifiedPushEndpoint(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
 }
 
-interface ExpoPushTicket {
-  status: "ok" | "error";
-  id?: string;
-  message?: string;
-  details?: { error?: string };
+function endpointOriginForLogs(endpoint: string): string {
+  try {
+    return new URL(endpoint).origin;
+  } catch {
+    return "invalid-endpoint";
+  }
 }
-
-const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
-const MAX_BATCH_SIZE = 100;
 
 /**
- * Service for sending Expo push notifications.
- * Handles batching and invalid token removal.
+ * Service for sending push notifications directly to UnifiedPush endpoints (e.g. ntfy).
+ * Revokes endpoints that return HTTP 404 or 410.
  */
 export class PushService {
   private readonly logger: pino.Logger;
@@ -49,72 +56,62 @@ export class PushService {
       return;
     }
 
-    // Expo defaults to "normal" priority on Android, which FCM holds back while
-    // the device dozes, so notifications arrive minutes late. iOS already
-    // defaults to "high".
-    const messages: ExpoPushMessage[] = tokens.map((token) => ({
-      to: token,
+    const body = JSON.stringify({
       title: payload.title,
       body: payload.body,
-      data: payload.data,
-      sound: "default",
-      priority: "high",
-    }));
+      ...(payload.data !== undefined ? { data: payload.data } : {}),
+    });
 
-    // Batch tokens (max 100 per request per Expo limits)
-    const batches: ExpoPushMessage[][] = [];
-    for (let i = 0; i < messages.length; i += MAX_BATCH_SIZE) {
-      batches.push(messages.slice(i, i + MAX_BATCH_SIZE));
-    }
-
-    await Promise.all(batches.map((batch) => this.sendBatch(batch)));
+    await Promise.all(tokens.map((token) => this.sendToEndpoint(token, body)));
   }
 
-  private async sendBatch(messages: ExpoPushMessage[]): Promise<void> {
+  private async sendToEndpoint(token: string, body: string): Promise<void> {
+    const endpoint = token.trim();
+    if (!isUnifiedPushEndpoint(endpoint)) {
+      this.logger.warn("Skipping non-UnifiedPush token (Expo/FCM push transport is disabled)");
+      return;
+    }
+
     try {
-      const response = await this.sendRequest(EXPO_PUSH_URL, {
+      // Content-Type: text/plain;charset=utf-8 ensures ntfy forwards the raw JSON payload verbatim
+      // to PaseoUnifiedPushService rather than interpreting it as an ntfy publish-as-JSON object.
+      const response = await this.sendRequest(endpoint, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
+          "Content-Type": "text/plain;charset=utf-8",
+          TTL: UNIFIED_PUSH_TTL_SECONDS,
+          Urgency: "high",
         },
-        body: JSON.stringify(messages),
+        body,
+        signal: AbortSignal.timeout(UNIFIED_PUSH_TIMEOUT_MS),
       });
 
-      if (!response.ok) {
-        this.logger.error(
-          { status: response.status, statusText: response.statusText },
-          "Expo push API error",
-        );
+      if (response.ok) {
         return;
       }
 
-      const result = (await response.json()) as { data: ExpoPushTicket[] };
-      this.handleTickets(messages, result.data);
-    } catch (error) {
-      this.logger.error({ err: error }, "Failed to send push notifications");
-    }
-  }
-
-  private handleTickets(messages: ExpoPushMessage[], tickets: ExpoPushTicket[]): void {
-    for (let i = 0; i < tickets.length; i++) {
-      const ticket = tickets[i];
-      const message = messages[i];
-
-      if (ticket.status === "error") {
-        this.logger.error(
-          { token: message.to, message: ticket.message, details: ticket.details },
-          "Push failed for token",
+      if (response.status === 404 || response.status === 410) {
+        this.logger.warn(
+          { origin: endpointOriginForLogs(endpoint), status: response.status },
+          "UnifiedPush endpoint gone; revoking token",
         );
-
-        // Remove invalid tokens
-        if (
-          ticket.details?.error === "DeviceNotRegistered" ||
-          ticket.details?.error === "InvalidCredentials"
-        ) {
-          this.revokeToken(message.to);
-        }
+        this.revokeToken(token);
+        return;
       }
+
+      this.logger.error(
+        {
+          origin: endpointOriginForLogs(endpoint),
+          status: response.status,
+          statusText: response.statusText,
+        },
+        "UnifiedPush endpoint error",
+      );
+    } catch (error) {
+      this.logger.error(
+        { err: error, origin: endpointOriginForLogs(endpoint) },
+        "Failed to send UnifiedPush notification",
+      );
     }
   }
 }

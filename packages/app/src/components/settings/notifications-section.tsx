@@ -16,6 +16,8 @@ import { Alert } from "@/components/ui/alert";
 import { Switch } from "@/components/ui/switch";
 import { isNative } from "@/constants/platform";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
+// FORK(unified-push): Android UnifiedPush (ntfy) distributor selector.
+import { UnifiedPushSection } from "@/components/settings/unified-push-section";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useConfiguredPluginsAcrossHosts } from "@/plugins/plugin-list";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -232,6 +234,8 @@ export function NotificationsSection() {
           />
         ) : null}
       </SettingsSection>
+
+      <UnifiedPushSection />
 
       <SettingsSection
         title={t("settings.notifications.events.title")}

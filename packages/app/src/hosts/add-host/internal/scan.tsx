@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import type { BarcodeScanningResult, BarcodeSettings } from "expo-camera";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { decodeQrCode } from "./decode-qr-code";
 import { openPairScan } from "./pair-scan-model";
 import { isWeb } from "@/constants/platform";
 import { PairLinkModal } from "./pair-link-modal";
 import { Button } from "@/components/ui/button";
+
+// FORK(unified-push): poll silent stills for jsqr decoding (ML Kit barcode scanner is stripped).
+const QR_SCAN_INTERVAL_MS = 700;
+const QR_FIRST_SCAN_DELAY_MS = 350;
 
 const styles = StyleSheet.create((theme) => ({
   container: {
@@ -120,6 +124,8 @@ export function PairScanContent({
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
+  const cameraRef = useRef<CameraView | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
 
   const [scan] = useState(() =>
     openPairScan({
@@ -136,11 +142,51 @@ export function PairScanContent({
     void requestPermission().catch(() => undefined);
   }, [permission, requestPermission]);
 
-  const handleScan = useCallback(
-    (result: BarcodeScanningResult) =>
-      scan.scan(typeof result.data === "string" ? result.data : ""),
-    [scan],
-  );
+  const granted = Boolean(permission?.granted);
+
+  // FORK(unified-push): capture silent stills and decode QR codes in JS (no ML Kit).
+  useEffect(() => {
+    if (isWeb || !granted || !cameraReady || scanState.status !== "scanning") {
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const attempt = async () => {
+      if (cancelled) return;
+      try {
+        const photo = await cameraRef.current?.takePictureAsync({
+          quality: 0.6,
+          shutterSound: false,
+        });
+        const data = photo && !cancelled ? await decodeQrCode(photo.uri) : null;
+        if (data && !cancelled) {
+          scan.scan(data);
+          return;
+        }
+      } catch {
+        // Ignore transient camera or decode errors and retry on the next tick.
+      }
+      if (!cancelled) {
+        timer = setTimeout(() => {
+          void attempt();
+        }, QR_SCAN_INTERVAL_MS);
+      }
+    };
+
+    timer = setTimeout(() => {
+      void attempt();
+    }, QR_FIRST_SCAN_DELAY_MS);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [cameraReady, granted, scan, scanState.status]);
+
+  const handleCameraReady = useCallback(() => {
+    setCameraReady(true);
+  }, []);
 
   const savePasswordPairing = useCallback(
     ({ serverId }: { serverId: string }) => onConnected(serverId),
@@ -171,8 +217,6 @@ export function PairScanContent({
     );
   }
 
-  const granted = Boolean(permission?.granted);
-
   return (
     <View style={styles.container}>
       <View style={bodyStyle}>
@@ -187,10 +231,11 @@ export function PairScanContent({
         ) : (
           <View style={styles.cameraWrap}>
             <CameraView
+              ref={cameraRef}
               style={styles.camera}
               facing="back"
-              barcodeScannerSettings={BARCODE_SCANNER_SETTINGS}
-              onBarcodeScanned={handleScan}
+              animateShutter={false}
+              onCameraReady={handleCameraReady}
             />
             <View style={styles.overlay} pointerEvents="box-none">
               <View style={styles.scanFrame}>
@@ -229,5 +274,3 @@ export function PairScanContent({
     </View>
   );
 }
-
-const BARCODE_SCANNER_SETTINGS: BarcodeSettings = { barcodeTypes: ["qr"] };

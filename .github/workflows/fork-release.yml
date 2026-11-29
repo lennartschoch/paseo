@@ -306,6 +306,9 @@ jobs:
           npm run build:server-deps
           npm run build --workspace=@getpaseo/expo-two-way-audio
 
+      - name: Strip Firebase and ML Kit from Expo modules
+        run: npm run fork:strip-google
+
       - name: Prebuild Android project
         working-directory: packages/app
         env:
@@ -331,8 +334,13 @@ jobs:
         working-directory: packages/app/android
         run: >-
           ./gradlew assembleRelease --no-daemon --stacktrace --build-cache --max-workers=4
+          -Pexpo.camera.barcode-scanner-enabled=false
+          -Pexpo.camera.document-scanner-enabled=false
           -x lint -x lintVitalAnalyzeRelease -x lintVitalRelease
           -x generateReleaseLintModel -x generateReleaseLintVitalModel
+
+      - name: Verify APK contains no Google services and keeps UnifiedPush modules
+        run: node scripts/fork/verify-apk-no-google.mjs packages/app/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Name APK
         shell: bash

@@ -2002,6 +2002,23 @@ export const en = {
         "Signed out on this device, but the provider did not revoke the session: {{reason}}",
     },
   },
+  // FORK(unified-push): Android UnifiedPush (ntfy) push service settings. See .fork/README.md.
+  unifiedPush: {
+    title: "Push service",
+    refreshAction: "Refresh",
+    refreshAccessibility: "Refresh push services",
+    chooseAction: "Choose",
+    useAction: "Use",
+    openAction: "Open",
+    noneSelected: "No push service selected",
+    noneSelectedHint:
+      "Choose a UnifiedPush app such as ntfy to receive push notifications without Google services.",
+    connectedHint: "Delivering notifications via {{host}}",
+    pendingHint: "Waiting for an endpoint from the distributor app. Open it to finish setup.",
+    distributorActive: "Active · {{packageName}}",
+    noDistributorsHint:
+      "No UnifiedPush app found on this device. Install ntfy (for example from F-Droid), configure your server there, and tap Refresh.",
+  },
   pairing: {
     hostPassword: {
       title: "Password for {{host}}",

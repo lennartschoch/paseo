@@ -68,6 +68,36 @@ it("follows system rotation on Android", async () => {
   expect(activity.$["android:screenOrientation"]).toBe("unspecified");
 }, 30_000);
 
+it("strips Firebase and ML Kit metadata from the Android manifest", async () => {
+  process.env.PASEO_FDROID_BUILD = "0";
+  const manifest = await resolveAndroidManifest();
+  const metadata = (manifest.application[0]["meta-data"] ?? []) as ManifestEntry[];
+  const names = metadata.map((entry) => entry.$["android:name"]);
+
+  expect(names).not.toContain("com.google.firebase.messaging.default_notification_color");
+  expect(names).not.toContain("com.google.firebase.messaging.default_notification_icon");
+  expect(metadata).toContainEqual({
+    $: {
+      "android:name": "com.google.mlkit.vision.DEPENDENCIES",
+      "tools:node": "remove",
+    },
+  });
+  const services = (manifest.application[0].service ?? []) as ManifestEntry[];
+  expect(services).toContainEqual({
+    $: {
+      "android:name": "com.google.android.gms.metadata.ModuleDependencies",
+      "tools:node": "remove",
+    },
+  });
+  const permissions = (manifest["uses-permission"] ?? []) as ManifestEntry[];
+  expect(permissions).toContainEqual({
+    $: {
+      "android:name": "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
+      "tools:node": "remove",
+    },
+  });
+}, 30_000);
+
 it("allows all orientations on iPhone and iPad", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

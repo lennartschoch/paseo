@@ -20,6 +20,9 @@ export interface StartPushNotificationsInput {
   queryClient?: QueryClient;
   settingsDeps?: SettingsDeps;
   resolveToken?: (serverId: string) => Promise<string | null>;
+  // FORK(unified-push): subscribe to async UnifiedPush endpoint updates (e.g. after picking ntfy).
+  subscribeTokenChanges?: (listener: (token: string | null) => void) => () => void;
+  cacheToken?: (serverId: string, token: string | null) => Promise<void>;
 }
 
 export interface RevokePushNotificationsInput {

@@ -44,6 +44,11 @@ Exit codes:
      [`.fork/oidc.md`](../../../.fork/oidc.md#merging-upstream) before resolving a conflict in
      daemon auth, `hello.auth`, or the host runtime, and run
      `packages/server/src/server/bootstrap-oidc-auth.test.ts` afterwards.
+   - every `FORK(unified-push)` site (`rg "FORK\(unified-push\)"`): UnifiedPush (ntfy) and
+     Google-free Android builds. Read
+     [`.fork/unified-push.md`](../../../.fork/unified-push.md#merging-upstream) before resolving a
+     conflict in `app.config.js`, `scan.tsx`, `push-notifications`, or `push-service.ts`, and run
+     `npm run fork:strip-google` if `expo-notifications` or `expo-camera` changed.
 3. Run checks before continuing:
    ```bash
    npm run format

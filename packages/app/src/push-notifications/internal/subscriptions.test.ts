@@ -20,6 +20,7 @@ import type { PushNotificationClient } from "./types";
 function createFakePushClient(options?: {
   isConnected?: boolean;
   pushNotificationPreferences?: boolean;
+  pushTokenRevocation?: boolean;
 }) {
   let connected = options?.isConnected ?? true;
   let serverInfo: ServerInfoStatusPayload = {
@@ -27,10 +28,16 @@ function createFakePushClient(options?: {
     serverId: "srv-test",
     hostname: "test-host",
     version: "0.18.0",
-    ...(options?.pushNotificationPreferences !== undefined
+    ...(options?.pushNotificationPreferences !== undefined ||
+    options?.pushTokenRevocation !== undefined
       ? {
           features: {
-            pushNotificationPreferences: options.pushNotificationPreferences,
+            ...(options?.pushNotificationPreferences !== undefined
+              ? { pushNotificationPreferences: options.pushNotificationPreferences }
+              : {}),
+            ...(options?.pushTokenRevocation !== undefined
+              ? { pushTokenRevocation: options.pushTokenRevocation }
+              : {}),
           },
         }
       : {}),
@@ -43,6 +50,7 @@ function createFakePushClient(options?: {
     preferencesProvided: boolean;
     preferences: NotificationPreferences | undefined;
   }> = [];
+  const unregistrations: string[] = [];
 
   const client: PushNotificationClient = {
     get isConnected() {
@@ -55,7 +63,9 @@ function createFakePushClient(options?: {
         preferences,
       });
     },
-    async unregisterPushToken() {},
+    async unregisterPushToken(token: string) {
+      unregistrations.push(token);
+    },
     getLastServerInfoMessage() {
       return serverInfo;
     },
@@ -78,6 +88,7 @@ function createFakePushClient(options?: {
   return {
     client,
     registrations,
+    unregistrations,
     setConnected(nextConnected: boolean) {
       connected = nextConnected;
       const state: ConnectionState = nextConnected
@@ -291,6 +302,67 @@ describe("startSubscription push notification preferences sync", () => {
       preferencesProvided: true,
       preferences: DEFAULT_NOTIFICATION_PREFERENCES,
     });
+
+    stop();
+  });
+
+  it("registers UnifiedPush endpoints dynamically, revokes rotated endpoints, and handles unregistration", async () => {
+    const fake = createFakePushClient({
+      isConnected: true,
+      pushNotificationPreferences: true,
+      pushTokenRevocation: true,
+    });
+    const { queryClient, settingsDeps } = makeSettingsEnv();
+    const emitter: { emit: ((endpoint: string | null) => void) | null } = { emit: null };
+    const cached: Array<{ serverId: string; token: string | null }> = [];
+
+    const stop = startSubscription({
+      client: fake.client,
+      serverId: "srv-test",
+      queryClient,
+      settingsDeps,
+      resolveToken: async () => null,
+      subscribeTokenChanges: (listener) => {
+        emitter.emit = listener;
+        return () => {
+          emitter.emit = null;
+        };
+      },
+      cacheToken: async (serverId, token) => {
+        cached.push({ serverId, token });
+      },
+    });
+
+    await flushMicrotasks();
+    expect(fake.registrations).toEqual([]);
+
+    emitter.emit?.("https://ntfy.example.com/paseo-topic-1?up=1");
+    await flushMicrotasks();
+    expect(fake.registrations).toEqual([
+      {
+        token: "https://ntfy.example.com/paseo-topic-1?up=1",
+        preferencesProvided: true,
+        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+      },
+    ]);
+
+    emitter.emit?.("https://ntfy.example.com/paseo-topic-2?up=1");
+    await flushMicrotasks();
+    expect(fake.unregistrations).toEqual(["https://ntfy.example.com/paseo-topic-1?up=1"]);
+    expect(fake.registrations).toHaveLength(2);
+    expect(fake.registrations[1]?.token).toBe("https://ntfy.example.com/paseo-topic-2?up=1");
+
+    emitter.emit?.(null);
+    await flushMicrotasks();
+    expect(fake.unregistrations).toEqual([
+      "https://ntfy.example.com/paseo-topic-1?up=1",
+      "https://ntfy.example.com/paseo-topic-2?up=1",
+    ]);
+    expect(cached).toEqual([
+      { serverId: "srv-test", token: "https://ntfy.example.com/paseo-topic-1?up=1" },
+      { serverId: "srv-test", token: "https://ntfy.example.com/paseo-topic-2?up=1" },
+      { serverId: "srv-test", token: null },
+    ]);
 
     stop();
   });

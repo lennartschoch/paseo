@@ -164,12 +164,13 @@ with other agent work.
 
 Keep this list small; every entry is a merge conflict the next upstream sync may have to resolve.
 
-| File                                             | Why                                                                        |
-| ------------------------------------------------ | -------------------------------------------------------------------------- |
-| `packages/desktop/electron-builder.yml`          | Desktop update feed points at `lennartschoch/paseo`, `mac.notarize: false` |
-| `packages/app/native-release-version.js`         | Accepts `-fork.N` and gives Android a monotonic versionCode                |
-| `packages/server/src/server/websocket-server.ts` | Hides the npm-based daemon self-update on fork builds                      |
-| `.github/workflows/deploy-website.yml`           | Guards the upstream deploy job so a fork release doesn't run it            |
-| `.github/workflows/fork-release.yml`             | The fork release pipeline                                                  |
-| `scripts/fork/`                                  | Versioning, sync, and daemon packaging                                     |
-| `FORK(oidc)` sites, `rg "FORK\(oidc\)"`          | OIDC sign-in for direct connections; see [oidc.md](oidc.md)                |
+| File                                                    | Why                                                                                                |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `packages/desktop/electron-builder.yml`                 | Desktop update feed points at `lennartschoch/paseo`, `mac.notarize: false`                         |
+| `packages/app/native-release-version.js`                | Accepts `-fork.N` and gives Android a monotonic versionCode                                        |
+| `packages/server/src/server/websocket-server.ts`        | Hides the npm-based daemon self-update on fork builds                                              |
+| `.github/workflows/deploy-website.yml`                  | Guards the upstream deploy job so a fork release doesn't run it                                    |
+| `.github/workflows/fork-release.yml`                    | The fork release pipeline                                                                          |
+| `scripts/fork/`                                         | Versioning, sync, and daemon packaging                                                             |
+| `FORK(oidc)` sites, `rg "FORK\(oidc\)"`                 | OIDC sign-in for direct connections; see [oidc.md](oidc.md)                                        |
+| `FORK(unified-push)` sites, `rg "FORK\(unified-push\)"` | UnifiedPush (ntfy) notifications & Google-free Android APK; see [unified-push.md](unified-push.md) |
