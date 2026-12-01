@@ -1,7 +1,9 @@
 const pkg = require("./package.json");
 const withAndroidAsyncStorageSize = require("./plugins/with-android-async-storage-size");
+const withAndroidIgnoreBoldText = require("./plugins/with-android-ignore-bold-text");
 const withAndroidOptionalCamera = require("./plugins/with-android-optional-camera");
 const withAndroidProfileable = require("./plugins/with-android-profileable");
+const withAndroidSplashWindowBackground = require("./plugins/with-android-splash-window-background");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
 // FORK(unified-push): strip Google ML Kit and Firebase manifest entries from Android builds.
 const withNoGoogle = require("./plugins/with-no-google");
@@ -118,6 +120,7 @@ export default {
       withPasteInput,
       withAndroidScroll,
       withAndroidDisplayMetrics,
+      withAndroidIgnoreBoldText,
       [withAndroidAsyncStorageSize, 64],
       ...buildProfile.cameraPlugins,
       withAndroidOptionalCamera,
@@ -133,6 +136,7 @@ export default {
           },
         },
       ],
+      withAndroidSplashWindowBackground,
       ...buildProfile.notificationPlugins,
       "expo-audio",
       [
