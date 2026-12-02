@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { parseForkTag } from "./version-utils.mjs";
+import { INDEPENDENT_VERSION_WORKSPACES } from "../workspace-versions.mjs";
 
 export function repoRootFromModule(moduleUrl) {
   return path.resolve(path.dirname(new URL(moduleUrl).pathname), "..", "..");
@@ -56,9 +57,10 @@ export function applyVersion(root, version) {
   run(process.execPath, ["scripts/sync-workspace-versions.mjs"], { cwd: root });
   updateLockfileVersion(root, version);
 
-  const workspaceVersions = readJson(path.join(root, "package.json")).workspaces.map(
-    (workspacePath) => readJson(path.join(root, workspacePath, "package.json")).version,
-  );
+  const workspaceVersions = readJson(path.join(root, "package.json"))
+    .workspaces.map((workspacePath) => readJson(path.join(root, workspacePath, "package.json")))
+    .filter((workspacePackage) => !INDEPENDENT_VERSION_WORKSPACES.has(workspacePackage.name))
+    .map((workspacePackage) => workspacePackage.version);
   const mismatched = workspaceVersions.filter((workspaceVersion) => workspaceVersion !== version);
   if (mismatched.length > 0) {
     throw new Error(`Workspace versions did not all move to ${version}`);
@@ -90,7 +92,7 @@ function updateLockfileVersion(root, version) {
     const lockEntry = lock.packages?.[workspacePath];
     if (!lockEntry) continue;
 
-    lockEntry.version = version;
+    lockEntry.version = workspacePackage.version;
     const internalDepRange = workspacePackage.private === true ? "*" : version;
     for (const section of dependencySections) {
       const dependencies = lockEntry[section];
