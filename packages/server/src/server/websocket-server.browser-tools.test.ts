@@ -297,6 +297,7 @@ function createVoiceAssistantWebSocketServer(params: {
   };
 
   const wsServer = new VoiceAssistantWebSocketServer(
+    httpServer,
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
@@ -336,9 +337,7 @@ function createVoiceAssistantWebSocketServer(params: {
     undefined,
     undefined,
     undefined,
-    undefined,
     createProviderSnapshotManagerStub().manager,
-    undefined,
     undefined,
     broker,
   );

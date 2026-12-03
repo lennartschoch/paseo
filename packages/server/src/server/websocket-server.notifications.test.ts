@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import type { Server as HTTPServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -124,6 +125,7 @@ function createServer(
   };
 
   const server = new VoiceAssistantWebSocketServer(
+    createStub<HTTPServer>({}),
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
@@ -155,7 +157,6 @@ function createServer(
       })),
       dispose: vi.fn(),
     }),
-    undefined,
     undefined,
     undefined,
     undefined,
