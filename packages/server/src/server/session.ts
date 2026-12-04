@@ -1281,6 +1281,11 @@ export class Session {
     this.agentConfigSession = new AgentConfigSession({
       host: {
         emit: (msg) => this.emit(msg),
+        runAfterAgentUpdates: (agentId, action) =>
+          this.agentUpdates.runAfterUpdates(agentId, () => {
+            if (this.isCleanedUp) return;
+            action();
+          }),
       },
       operations: {
         ensureLoaded: async (agentId, mutationOptions) => {
@@ -2468,30 +2473,35 @@ export class Session {
           "agent.session.forward_stream",
         );
 
-        this.forwardAgentStream(event, serializedEvent);
-
         // An internal agent streams only to clients subscribed to it by id;
         // session-wide prompts would surface it everywhere.
         const internal = this.agentManager.getAgent(event.agentId)?.internal === true;
-        if (event.event.type === "permission_requested" && !internal) {
-          this.emit({
-            type: "agent_permission_request",
-            payload: {
-              agentId: event.agentId,
-              request: event.event.request,
-            },
-          });
-        } else if (event.event.type === "permission_resolved") {
-          // A provider event is not the outcome of whichever request is currently running.
-          this.emitSubscribedEvent({
-            type: "agent_permission_resolved",
-            payload: {
-              agentId: event.agentId,
-              requestId: event.event.requestId,
-              resolution: event.event.resolution,
-            },
-          });
-        }
+        const streamEventWithTimestamp =
+          event.timestamp !== undefined ? event : { ...event, timestamp: new Date().toISOString() };
+        this.agentUpdates.runAfterUpdates(event.agentId, () => {
+          if (this.isCleanedUp) return;
+          this.forwardAgentStream(streamEventWithTimestamp, serializedEvent);
+
+          if (event.event.type === "permission_requested" && !internal) {
+            this.emit({
+              type: "agent_permission_request",
+              payload: {
+                agentId: event.agentId,
+                request: event.event.request,
+              },
+            });
+          } else if (event.event.type === "permission_resolved") {
+            // A provider event is not the outcome of whichever request is currently running.
+            this.emitSubscribedEvent({
+              type: "agent_permission_resolved",
+              payload: {
+                agentId: event.agentId,
+                requestId: event.event.requestId,
+                resolution: event.event.resolution,
+              },
+            });
+          }
+        });
 
         // Title updates may be applied asynchronously after agent creation.
       },
@@ -9899,7 +9909,7 @@ export class Session {
     }
   }
 
-  /** An agent sender's message waits for the running turn to end unless it asks otherwise. */
+  /** An agent sender's message steers by default (or queues if its provider cannot steer). */
   private agentSenderBehavior(
     requested: AgentActiveTurnBehavior | undefined,
   ): AgentMessageBehavior {
@@ -9908,7 +9918,7 @@ export class Session {
     // meaning wait for the turn to end, so only their interrupt stays an interrupt.
     if (!this.supports(CLIENT_CAPS.agentActiveTurnBehaviors))
       return requested === "interrupt" ? "interrupt" : "queue";
-    return requested ?? "queue";
+    return requested ?? "steer";
   }
 
   private async handleAgentProviderSwitchRequest(

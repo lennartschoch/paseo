@@ -154,6 +154,7 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ensureHostProxy: (input: {
       serverId: string;
       target: HostTransportSpec;
+      profileSlug?: string;
       forceReconnect?: boolean;
     }) =>
       ipcRenderer.invoke(

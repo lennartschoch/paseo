@@ -68,6 +68,7 @@ import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
 // FORK(oidc): see .fork/README.md.
 import { OidcCallbackListener } from "@/hosts/oidc/oidc-callback-listener";
 import { OidcConfirmSheet } from "@/hosts/oidc/oidc-confirm-sheet";
+import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import {
   canDesktopAppSidebarShare,
@@ -572,6 +573,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <HostChooserModal />
         <HostConfirmationSheet />
         <OidcConfirmSheet />
+        <PluginExecutionApprovalSheet />
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />
         <KeyboardShortcutsDialog />
