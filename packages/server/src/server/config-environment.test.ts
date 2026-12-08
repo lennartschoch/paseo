@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { configurationEnvironment, daemonLaunchEnvironment } from "./config-environment.js";
 import { readOidcAuthSettingsFromEnv } from "./oidc-auth-settings.js";
 
-describe("daemonLaunchEnvironment AppImage sanitization", () => {
+describe("daemonLaunchEnvironment", () => {
   const appDir = "/tmp/.mount_Paseo-abcdef";
 
   test("strips AppImage runtime variables in both managed and deployment modes", () => {
@@ -46,6 +46,40 @@ describe("daemonLaunchEnvironment AppImage sanitization", () => {
         expect(result.PASEO_LOG_LEVEL).toBe("debug");
       }
     }
+  });
+
+  test.each(["Paseo.desktop", "paseo-desktop.desktop"])(
+    "keeps the desktop identity %s out of a Linux managed daemon",
+    (identity) => {
+      const inputEnv = {
+        CHROME_DESKTOP: identity,
+        PASEO_DESKTOP_SANDBOX_REASON: "user namespaces available",
+        PATH: "/usr/bin",
+      };
+      const result = daemonLaunchEnvironment({
+        env: inputEnv,
+        home: "/home/user/.paseo",
+        mode: "managed",
+        desktopManaged: true,
+        platform: "linux",
+      });
+
+      expect(result.CHROME_DESKTOP).toBeUndefined();
+      expect(result.PASEO_DESKTOP_SANDBOX_REASON).toBeUndefined();
+      expect(result.PATH).toBe("/usr/bin");
+      expect(result.PASEO_DESKTOP_MANAGED).toBe("1");
+      expect(inputEnv.CHROME_DESKTOP).toBe(identity);
+    },
+  );
+
+  test("preserves an unrelated Chromium desktop identity", () => {
+    const result = daemonLaunchEnvironment({
+      env: { CHROME_DESKTOP: "chromium.desktop" },
+      home: "/home/user/.paseo",
+      mode: "deployment",
+      platform: "linux",
+    });
+    expect(result.CHROME_DESKTOP).toBe("chromium.desktop");
   });
 
   test("preserves user ARGV0 without APPIMAGE or APPDIR", () => {

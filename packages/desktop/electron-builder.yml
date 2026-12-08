@@ -53,6 +53,7 @@ mac:
   # macOS build. Builds are signed with the self-signed APPLE_CERTIFICATE, or unsigned when that
   # secret is absent. First launch still needs the Gatekeeper bypass, see .fork/README.md.
   notarize: false
+  sign: ./scripts/mac-sign.js
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist
   extraResources:

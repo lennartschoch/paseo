@@ -1,13 +1,19 @@
-import { compare, hashSync } from "bcryptjs";
+import { compare, hash, hashSync } from "bcryptjs";
 import { timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
+import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { matchesLocalCredential } from "./local-credential.js";
 import type { OidcVerifier } from "./oidc-auth.js";
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
+export const DAEMON_PASSWORD_MAX_UTF8_BYTES = 72;
 
 export interface DaemonAuthConfig {
   password?: string;
+  managedByEnv?: boolean;
+  passwordStore?: DaemonPasswordStore;
+  getPasswordHash?: () => string | undefined;
+  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
   localCredential?: () => string | null;
   // FORK(oidc): set when daemon.auth.oidc is configured. See .fork/README.md.
   oidcVerifier?: OidcVerifier;
@@ -79,6 +85,48 @@ export function hashDaemonPassword(password: string): string {
   return hashSync(password, DAEMON_PASSWORD_BCRYPT_COST);
 }
 
+export function hashDaemonPasswordAsync(password: string): Promise<string> {
+  return hash(password, DAEMON_PASSWORD_BCRYPT_COST);
+}
+
+export function resolveDaemonPasswordHash(auth: DaemonAuthConfig | undefined): string | undefined {
+  return auth?.getPasswordHash ? auth.getPasswordHash() : auth?.password;
+}
+
+export async function verifyDaemonPasswordToken(
+  auth: DaemonAuthConfig | undefined,
+  token: string | null,
+): Promise<{ ok: boolean; throttled: boolean }> {
+  const password = resolveDaemonPasswordHash(auth);
+  if (!password) {
+    return { ok: true, throttled: false };
+  }
+  if (token === null) {
+    return { ok: false, throttled: false };
+  }
+  if (auth?.verifyPassword) {
+    return auth.verifyPassword(token);
+  }
+  return { ok: await compare(token, password), throttled: false };
+}
+
+/**
+ * FORK(oidc): verifies a bearer token against the OIDC verifier first, then the
+ * daemon password (with throttling). See .fork/README.md.
+ */
+async function verifyBearerTokenAsync(
+  auth: DaemonAuthConfig | undefined,
+  token: string | null,
+): Promise<{ ok: boolean; throttled: boolean }> {
+  // A JWT-shaped token may be an OIDC token; check it before the password.
+  const oidcVerifier = auth?.oidcVerifier;
+  if (token !== null && oidcVerifier?.canVerify(token)) {
+    const verification = await oidcVerifier.verify(token);
+    return { ok: verification.ok, throttled: false };
+  }
+  return verifyDaemonPasswordToken(auth, token);
+}
+
 export function extractHttpBearerToken(value: string | undefined): string | null {
   if (!value) {
     return null;
@@ -122,7 +170,10 @@ export function createRequireBearerMiddleware(
   onReject?: (context: BearerAuthRejectContext) => void,
 ): RequestHandler {
   return (req, res, next) => {
-    if (!isDaemonAuthRequired(auth) || shouldBypassBearerAuth(req.method, req.path)) {
+    if (
+      (!isDaemonAuthRequired(auth) && !resolveDaemonPasswordHash(auth)) ||
+      shouldBypassBearerAuth(req.method, req.path)
+    ) {
       next();
       return;
     }
@@ -136,14 +187,21 @@ export function createRequireBearerMiddleware(
           localCredential !== undefined &&
           token !== null &&
           matchesLocalCredential(localCredential, token);
-        if (!isLocal && !(await isDaemonBearerTokenAuthorizedAsync({ auth, token }))) {
-          onReject?.({
-            path: req.path,
-            method: req.method,
-            hasToken: token !== null,
-          });
-          res.status(401).json({ error: "Unauthorized" });
-          return;
+        if (!isLocal) {
+          const verification = await verifyBearerTokenAsync(auth, token);
+          if (!verification.ok) {
+            onReject?.({
+              path: req.path,
+              method: req.method,
+              hasToken: token !== null,
+            });
+            if (verification.throttled) {
+              res.status(429).json({ error: "Too many authentication attempts" });
+            } else {
+              res.status(401).json({ error: "Unauthorized" });
+            }
+            return;
+          }
         }
 
         next();
@@ -178,6 +236,7 @@ export function shouldBypassBearerAuth(method: string, path: string): boolean {
 export async function isAgentMcpRequestAuthorized(input: {
   password: string | undefined;
   oidcVerifier?: OidcVerifier;
+  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
   capabilityToken: string | null;
   authorizationHeader: string | undefined;
 }): Promise<boolean> {
@@ -195,5 +254,19 @@ export async function isAgentMcpRequestAuthorized(input: {
       return true;
     }
   }
-  return isDaemonBearerTokenAuthorizedAsync({ auth, token });
+  if (token === null) {
+    return false;
+  }
+  // FORK(oidc): a JWT-shaped token may be an OIDC token, not the daemon password.
+  const verifier = auth.oidcVerifier;
+  if (verifier?.canVerify(token)) {
+    const verification = await verifier.verify(token);
+    if (verification.ok) {
+      return true;
+    }
+  }
+  if (input.verifyPassword) {
+    return (await input.verifyPassword(token)).ok;
+  }
+  return isBearerTokenValidAsync({ password: input.password, token });
 }

@@ -492,7 +492,11 @@ function resolveAuthConfig(
   // FORK(oidc): see .fork/README.md.
   const oidc = readOidcAuthSettingsFromEnv(env) ?? persisted.daemon?.auth?.oidc;
   if (!password && !oidc) return undefined;
-  return { ...(password ? { password } : {}), ...(oidc ? { oidc } : {}) };
+  return {
+    ...(password ? { password } : {}),
+    ...(oidc ? { oidc } : {}),
+    managedByEnv: Boolean(envPassword),
+  };
 }
 
 function resolveWorktreesRoot(

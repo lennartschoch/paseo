@@ -1,4 +1,4 @@
-import { Copy } from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
