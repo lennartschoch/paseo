@@ -1,4 +1,5 @@
 import { StyleSheet } from "react-native-unistyles";
+// FORK(unified-push): mapLayout/SWITCH_HEIGHT keep the row styles in step with the switch rows.
 import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
 
 export const settingsStyles = StyleSheet.create((theme) => ({
