@@ -48,7 +48,11 @@ function getNativeReleaseVersion(version) {
     // which means it must keep rising across bases instead of restarting at 1.
     // See nextForkNumber() in scripts/fork/lib.mjs.
     const forkVersionCode = versionCode * forkBuildSlots + forkNumber;
-    if (forkVersionCode * 10 + 9 > 2_100_000_000) {
+    // Fork builds sideload one universal APK and never publish to F-Droid, so
+    // no room is reserved for the F-Droid ABI suffix codes (versionCode * 10).
+    // The cap stays at the conservative Play ceiling; it holds until the base
+    // version code reaches 210000 (0.210.0), versus 20999 with the x10 margin.
+    if (forkVersionCode > 2_100_000_000) {
       throw new Error(`Fork Android versionCode is out of range: ${forkVersionCode}`);
     }
     return {

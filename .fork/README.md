@@ -102,7 +102,9 @@ leaves the release as a draft; fix the build and re-run the workflow for that ta
     use a later fork build.
   - `scripts/fork/lib.mjs` `nextForkNumber()` counts every `fork-v*-fork.N` tag, so both the
     counter and `versionCode` stay monotonic. `packages/app/native-release-version.js` reserves
-    four digits of the code for the build number (base times 10,000 plus the build).
+    four digits of the code for the build number (base times 10,000 plus the build). Fork builds
+    are sideloaded and never on F-Droid, so the code is capped at 2,100,000,000 without the
+    x10 F-Droid ABI suffix margin; that holds until upstream base 0.210.0.
 
 ## Signing
 

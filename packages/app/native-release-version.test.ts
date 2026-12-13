@@ -37,6 +37,17 @@ describe("native release version", () => {
     });
   });
 
+  it("codes 0.21.x fork builds inside the versionCode cap", () => {
+    // 0.21.1 is the first base whose code x 10,000 leaves no room for the
+    // F-Droid x10 suffix margin; fork APKs are sideloaded, so only the cap
+    // on the code itself applies.
+    expect(getNativeReleaseVersion("0.21.1-fork.36")).toEqual({
+      appVersion: "0.21.1-fork.36",
+      androidVersionCode: 210_010_036,
+      iosBuildNumber: "210010036999",
+    });
+  });
+
   it("orders a stable fork build above every beta fork build of the same base", () => {
     // The fork build number rises across upstream bases, so a stable build of
     // 0.13.0 outranks the last 0.13.0-beta.2 build instead of restarting below it.
