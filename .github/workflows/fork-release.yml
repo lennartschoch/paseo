@@ -307,7 +307,9 @@ jobs:
           npm run build --workspace=@getpaseo/expo-two-way-audio
 
       - name: Strip Firebase and ML Kit from Expo modules
-        run: npm run fork:strip-google
+        # Call the script directly: sync merges have repeatedly dropped the
+        # fork:strip-google npm script entry from the root package.json.
+        run: node scripts/fork/strip-google.mjs
 
       - name: Prebuild Android project
         working-directory: packages/app
