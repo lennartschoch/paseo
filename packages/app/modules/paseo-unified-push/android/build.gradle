@@ -11,6 +11,8 @@ android {
   defaultConfig {
     versionCode 1
     versionName '0.1.0'
+    // FORK(unified-push): keep the module and service classes under R8 minification.
+    consumerProguardFiles 'proguard-rules.pro'
   }
 }
 

@@ -26,6 +26,7 @@ This fork replaces Expo Push / Firebase Cloud Messaging with **UnifiedPush** (fo
    - `packages/app/plugins/with-no-google.js` disables `expo-camera`'s ML Kit barcode/document scanners (`expo.camera.barcode-scanner-enabled=false`, `expo.camera.document-scanner-enabled=false`), adds R8 `-dontwarn` rules for `compileOnly` ML Kit types, and removes Firebase/ML Kit metadata entries from `AndroidManifest.xml`.
    - `packages/app/src/hosts/add-host/internal/decode-qr-code.native.ts` decodes pairing QR codes in JS using `@shopify/react-native-skia`, `expo-image-manipulator`, and `jsqr` instead of ML Kit.
    - `scripts/fork/verify-apk-no-google.mjs` inspects the built APK's DEX files and ZIP entries to fail CI if any `com.google.firebase`, `com.google.mlkit`, `com.google.android.gms`, or `com.google.android.datatransport` code appears, or if any required push/notification module is missing.
+   - `modules/paseo-unified-push/android/proguard-rules.pro` keeps `PaseoUnifiedPushModule` and `PaseoUnifiedPushService` under their original names: upstream enables R8 minification in release builds (v0.21.3+, `enableMinifyInReleaseBuilds`), which would otherwise rename them and fail the verify step.
 
 ## Phone setup with ntfy
 
